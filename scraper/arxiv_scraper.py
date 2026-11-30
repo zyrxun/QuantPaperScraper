@@ -81,7 +81,7 @@ class ArxivScraper:
             try:
                 with safe_urlopen(req, timeout=15) as resp:
                     xml_data = resp.read().decode("utf-8")
-                return self._parse_feed(xml_data)
+                return self._parse_feed(xml_data, allowed_cats=active_cats)
             except Exception as e:
                 print(f"[ArxivScraper] Error querying arXiv: {e}")
                 return []
@@ -91,7 +91,7 @@ class ArxivScraper:
 
         # Strip existing outer quotes if any
         raw_phrase = clean_q.strip('"').strip("'")
-        
+
         # Primary strategy: High-precision Title and Abstract phrase search
         primary_q = f"({cat_query}) AND (ti:\"{raw_phrase}\" OR abs:\"{raw_phrase}\" OR all:\"{raw_phrase}\")"
         results = _do_query(primary_q)
@@ -139,8 +139,14 @@ class ArxivScraper:
             # Polite rate limiting for arXiv
             time.sleep(delay_seconds)
 
-    def _parse_feed(self, xml_content: str) -> List[Dict[str, Any]]:
-        """Parses the Atom XML feed returned by arXiv."""
+    def _parse_feed(self, xml_content: str, allowed_cats: List[str] = None) -> List[Dict[str, Any]]:
+        """Parses the Atom XML feed returned by arXiv.
+
+        When `allowed_cats` is given (the categories the query actually requested),
+        entries are kept if any of their categories match it — so custom-category
+        searches (e.g. math.NA) work. With no allowed_cats (default q-fin run),
+        the strict q-fin/econ.EM domain guard applies as before.
+        """
         namespaces = {
             "atom": "http://www.w3.org/2005/Atom",
             "arxiv": "http://arxiv.org/schemas/atom"
@@ -198,20 +204,21 @@ class ArxivScraper:
                 if t and t not in all_categories:
                     all_categories.append(t)
 
-            # Strict domain guard: reject papers without a q-fin or econ.EM category
-            has_quant_category = any(c.startswith("q-fin") or c.startswith("econ.EM") for c in all_categories)
-            if not has_quant_category:
-                continue
+            # Domain guard: when the caller requested specific categories, keep
+            # entries matching any of them; otherwise enforce the strict q-fin guard.
+            if allowed_cats:
+                allowed = {c.strip() for c in allowed_cats}
+                if not any(c in allowed for c in all_categories):
+                    continue
+            else:
+                has_quant_category = any(c.startswith("q-fin") or c.startswith("econ.EM") for c in all_categories)
+                if not has_quant_category:
+                    continue
 
-            # Prioritize q-fin category for display
-            display_cat = cat_name if (cat_name.startswith("q-fin") or cat_name.startswith("econ.EM")) else ""
+            # Prioritize primary category for display
+            display_cat = cat_name if cat_name else ""
             if not display_cat:
-                for c in all_categories:
-                    if c.startswith("q-fin") or c.startswith("econ.EM"):
-                        display_cat = c
-                        break
-            if not display_cat:
-                display_cat = "q-fin.GN"
+                display_cat = all_categories[0] if all_categories else "q-fin.GN"
 
             papers.append({
                 "external_id": f"arxiv:{arxiv_id}",
